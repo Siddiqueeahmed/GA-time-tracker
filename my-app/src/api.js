@@ -1,8 +1,8 @@
-// All requests go through the CRA proxy → http://localhost:5000
+// All requests go through the Vite proxy → http://localhost:5000
 // Using /api/v1 prefix (legacy /api/* redirects with Sunset header)
 
-const API_BASE = process.env.REACT_APP_API_URL
-  ? `${process.env.REACT_APP_API_URL}/api/v1`
+const API_BASE = import.meta.env.VITE_API_URL
+  ? `${import.meta.env.VITE_API_URL}/api/v1`
   : "/api/v1";
 
 const TOKEN_KEY   = "ga_token";
