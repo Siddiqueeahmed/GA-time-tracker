@@ -9,12 +9,18 @@
     "seed": "node scripts/seed-admin.js",
     "migrate": "node scripts/migrate-from-json.js",
     "backup": "node scripts/backup.js",
+    "restore": "node scripts/restore.js",
+    "verify-backup": "node scripts/verify-backup.js",
+    "cleanup": "node scripts/cleanup-sessions.js",
+    "smtp-test": "node scripts/smtp-smoke-test.js",
     "test": "vitest run",
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@sentry/node": "^10.51.0",
     "bcryptjs": "^2.4.3",
     "better-sqlite3": "^12.9.0",
+    "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.18.3",
@@ -24,12 +30,12 @@
     "nodemailer": "^8.0.7",
     "pino": "^10.3.1",
     "pino-pretty": "^13.1.3",
-    "sql.js": "^1.14.1",
     "uuid": "^9.0.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
     "nodemon": "^3.1.0",
+    "supertest": "^7.2.2",
     "vitest": "^4.1.5"
   }
 }

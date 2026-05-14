@@ -8,6 +8,9 @@
  */
 
 require("dotenv").config({ path: require("path").join(__dirname, "../.env") });
+
+const fs     = require("fs");
+const path   = require("path");
 const bcrypt = require("bcryptjs");
 const { v4: uuidv4 } = require("uuid");
 const db = require("../db");
@@ -19,20 +22,39 @@ const {
   SEED_GA_PASSWORD,
 } = process.env;
 
+// Load .env.example values to compare against
+const examplePath = path.join(__dirname, "../.env.example");
+const exampleDefaults = new Set();
+try {
+  for (const line of fs.readFileSync(examplePath, "utf8").split("\n")) {
+    const [, val] = line.split("=");
+    if (val && val.trim()) exampleDefaults.add(val.trim().toLowerCase());
+  }
+} catch { /* .env.example missing — skip file comparison */ }
+
 const PLACEHOLDERS = new Set([
   "", "your_password_here", "your_username_here", "change_me",
   "admin", "password", "secret",
 ]);
 
-function validate(name, val) {
-  if (!val || PLACEHOLDERS.has(val.trim().toLowerCase())) {
-    console.error(`ERROR: ${name} is missing or still set to a placeholder value. Set a real value in .env.`);
+function validate(name, val, isPassword = false) {
+  if (!val) {
+    console.error(`ERROR: ${name} is not set. Set it in .env.`);
+    process.exit(1);
+  }
+  const lower = val.trim().toLowerCase();
+  if (PLACEHOLDERS.has(lower) || exampleDefaults.has(lower)) {
+    console.error(`ERROR: ${name} is still set to a placeholder value. Use a real value.`);
+    process.exit(1);
+  }
+  if (isPassword && val.length < 12) {
+    console.error(`ERROR: ${name} must be at least 12 characters. Got ${val.length}.`);
     process.exit(1);
   }
 }
 
 validate("SEED_ADMIN_USERNAME", SEED_ADMIN_USERNAME);
-validate("SEED_ADMIN_PASSWORD", SEED_ADMIN_PASSWORD);
+validate("SEED_ADMIN_PASSWORD", SEED_ADMIN_PASSWORD, true);
 
 function toDisplayName(username) {
   return username
@@ -42,18 +64,15 @@ function toDisplayName(username) {
 }
 
 const seeds = [
-  {
-    username: SEED_ADMIN_USERNAME.trim().toLowerCase(),
-    password: SEED_ADMIN_PASSWORD,
-    role:     "Supervisor",
-  },
+  { username: SEED_ADMIN_USERNAME.trim().toLowerCase(), password: SEED_ADMIN_PASSWORD, role: "Supervisor" },
 ];
 
 if (SEED_GA_USERNAME && SEED_GA_PASSWORD) {
+  validate("SEED_GA_PASSWORD", SEED_GA_PASSWORD, true);
   seeds.push({
     username: SEED_GA_USERNAME.trim().toLowerCase(),
     password: SEED_GA_PASSWORD,
-    role:     "Graduate Assistant",
+    role: "Graduate Assistant",
   });
 }
 

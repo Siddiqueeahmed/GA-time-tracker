@@ -2,21 +2,23 @@
  * SQLite data layer — better-sqlite3.
  *
  * Public API per store: { all, find, filter, count, insert, update, remove }
- * plus db.transaction() and db.raw (the underlying Database instance).
+ * plus db.transaction(fn) and db.raw (the underlying Database instance).
  */
 
-const path    = require("path");
-const fs      = require("fs");
-const SQLite  = require("better-sqlite3");
+const path   = require("path");
+const fs     = require("fs");
+const SQLite = require("better-sqlite3");
 
 const DATA_DIR = path.join(__dirname, "data");
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-const DB_FILE = path.join(DATA_DIR, "app.db");
+const DB_FILE = process.env.DB_FILE || path.join(DATA_DIR, "app.db");
 const sqlite  = new SQLite(DB_FILE);
 
-// WAL mode for concurrent reads
+// ── Pragmas ───────────────────────────────────────────────────────────────
 sqlite.pragma("journal_mode = WAL");
+sqlite.pragma("synchronous = NORMAL");
+sqlite.pragma("busy_timeout = 5000");
 sqlite.pragma("foreign_keys = ON");
 
 // ── Schema ────────────────────────────────────────────────────────────────
@@ -74,34 +76,33 @@ sqlite.exec(`
     after_json     TEXT,
     timestamp      INTEGER
   );
+  CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs (timestamp DESC);
 
   CREATE TABLE IF NOT EXISTS sessions (
-    jti          TEXT PRIMARY KEY,
-    user_id      TEXT NOT NULL,
-    refresh_hash TEXT NOT NULL,
-    expires_at   INTEGER NOT NULL,
-    created_at   INTEGER NOT NULL,
-    revoked_at   INTEGER
+    jti              TEXT PRIMARY KEY,
+    user_id          TEXT NOT NULL,
+    refresh_hash     TEXT NOT NULL,
+    expires_at       INTEGER NOT NULL,
+    created_at       INTEGER NOT NULL,
+    revoked_at       INTEGER,
+    replaced_by_jti  TEXT
   );
 `);
 
-// ── Generic store factory ─────────────────────────────────────────────────
+// Add columns that may be absent on databases created before this schema version
+try { sqlite.exec("ALTER TABLE sessions ADD COLUMN replaced_by_jti TEXT"); }    catch { /* already exists */ }
+try { sqlite.exec("ALTER TABLE verify_codes ADD COLUMN action TEXT DEFAULT 'register'"); } catch { /* already exists */ }
 
-function toJs(row) {
-  if (!row) return null;
-  // SQLite returns integers for booleans; keep as-is (callers handle 0/1)
-  return row;
-}
+// ── Generic store factory ─────────────────────────────────────────────────
 
 function createStore(table, pkCol = "id") {
   return {
     all() {
-      return sqlite.prepare(`SELECT * FROM ${table}`).all().map(toJs);
+      return sqlite.prepare(`SELECT * FROM ${table}`).all();
     },
 
     find(pred) {
-      const rows = sqlite.prepare(`SELECT * FROM ${table}`).all();
-      return rows.find(pred) || null;
+      return sqlite.prepare(`SELECT * FROM ${table}`).all().find(pred) || null;
     },
 
     filter(pred) {
@@ -127,9 +128,9 @@ function createStore(table, pkCol = "id") {
       const targets = rows.filter(pred);
       if (targets.length === 0) return 0;
 
-      const setCols = Object.keys(changes);
+      const setCols   = Object.keys(changes);
       const setClause = setCols.map(c => `${c} = ?`).join(", ");
-      const stmt = sqlite.prepare(
+      const stmt      = sqlite.prepare(
         `UPDATE ${table} SET ${setClause} WHERE ${pkCol} = ?`
       );
 
@@ -180,11 +181,8 @@ if (dbIsEmpty() && jsonExists()) {
     "entries.json":      { table: "entries",
       cols: ["id","user_id","date","time_in","lunch_out","lunch_in","time_out","breaks","created_at","deleted_at"] },
     "verify_codes.json": { table: "verify_codes",
-      // note: old JSON has `code` (plaintext); we migrate it to code_hash column as-is
-      // (old plaintext codes are all expired — no active sessions survive a restart)
       cols: ["id","email","username","password_hash","name","identifier","expires_at","used","attempts","created_at"] },
     "audit_logs.json":   { table: "audit_logs",
-      // old rows used entry_id; new schema uses entity_id — map appropriately
       cols: ["id","actor_username","action","before_json","after_json","timestamp"] },
   };
 
@@ -205,13 +203,10 @@ if (dbIsEmpty() && jsonExists()) {
         `INSERT OR IGNORE INTO ${table} (${cols.join(", ")}) VALUES (${ph})`
       );
 
-      // special handling for audit_logs: old rows have entry_id; map to entity_id
       for (const row of rows) {
         if (file === "audit_logs.json") {
-          stmt.run(
-            row.id, row.actor_username, row.action,
-            row.before_json ?? null, row.after_json ?? null, row.timestamp
-          );
+          stmt.run(row.id, row.actor_username, row.action,
+                   row.before_json ?? null, row.after_json ?? null, row.timestamp);
         } else {
           stmt.run(...cols.map(c => row[c] ?? null));
         }
@@ -223,7 +218,7 @@ if (dbIsEmpty() && jsonExists()) {
 
   try {
     migrate();
-    // Rename source files to .bak
+    // Only rename to .bak after the transaction commits successfully
     for (const file of JSON_FILES) {
       const fp = path.join(DATA_DIR, file);
       if (fs.existsSync(fp)) {
@@ -246,7 +241,6 @@ module.exports = {
   auditLogs:   createStore("audit_logs"),
   sessions:    createStore("sessions", "jti"),
 
-  /** Expose the raw database for transactions in route handlers */
   transaction: (fn) => sqlite.transaction(fn)(),
   raw: sqlite,
 };

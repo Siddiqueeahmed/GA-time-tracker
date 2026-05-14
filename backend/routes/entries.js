@@ -74,15 +74,21 @@ router.get("/export", (req, res) => {
     .filter(r => r.user_id === req.userId && !r.deleted_at)
     .sort((a, b) => a.date.localeCompare(b.date));
 
-  const header = "date,timeIn,lunchOut,lunchIn,timeOut,hoursWorked\n";
-  const lines  = rows.map(r => {
-    const e = rowToEntry(r);
-    return [e.date, e.timeIn || "", e.lunchOut || "", e.lunchIn || "", e.timeOut || "", e.hoursWorked.toFixed(2)].join(",");
-  });
-
   res.setHeader("Content-Type", "text/csv");
   res.setHeader("Content-Disposition", `attachment; filename="time-entries.csv"`);
-  res.send(header + lines.join("\n"));
+
+  res.write("date,timeIn,lunchOut,lunchIn,timeOut,hoursWorked\n");
+
+  const CHUNK = 500;
+  for (let i = 0; i < rows.length; i += CHUNK) {
+    const lines = rows.slice(i, i + CHUNK).map(r => {
+      const e = rowToEntry(r);
+      return [e.date, e.timeIn || "", e.lunchOut || "", e.lunchIn || "", e.timeOut || "", e.hoursWorked.toFixed(2)].join(",");
+    });
+    res.write(lines.join("\n") + (i + CHUNK < rows.length ? "\n" : ""));
+  }
+
+  res.end();
 });
 
 // ─── POST /api/v1/entries ─────────────────────────────────────────────────

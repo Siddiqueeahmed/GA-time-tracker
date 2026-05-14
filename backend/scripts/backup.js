@@ -1,46 +1,78 @@
 /**
- * Backup script — copies backend/data/*.json to backend/backups/YYYY-MM-DD/
- * Keeps last 30 backup sets. Run via: npm run backup
+ * SQLite backup script — uses better-sqlite3's online backup API.
  *
- * Note: When migrated to SQLite (sql.js), this copies app.db instead.
+ * Creates TWO types of backup on every run:
+ *   backups/rolling/backup-YYYY-MM-DD-HHmm.db  — rolling 15-min snapshots, keep last 96
+ *   backups/daily/daily-YYYY-MM-DD.db           — one per calendar day, keep last 30
+ *
+ * Cron (every 15 min):
+ *   * /15 * * * *  cd /var/www/ga-timesheet/backend && node scripts/backup.js >> /var/log/ga-timesheet/backup.log 2>&1
+ *
+ * Run manually:  npm run backup
  */
 
-const fs   = require("fs");
+require("dotenv").config({ path: require("path").join(__dirname, "../.env") });
+
 const path = require("path");
+const fs   = require("fs");
+const db   = require("../db");
 
-const DATA_DIR   = path.join(__dirname, "../data");
-const BACKUP_DIR = path.join(__dirname, "../backups");
-const KEEP       = 30;
+const BACKUP_ROOT  = path.join(__dirname, "../backups");
+const ROLLING_DIR  = path.join(BACKUP_ROOT, "rolling");
+const DAILY_DIR    = path.join(BACKUP_ROOT, "daily");
 
-fs.mkdirSync(BACKUP_DIR, { recursive: true });
+const KEEP_ROLLING = 96;   // 96 × 15 min = 24 hours
+const KEEP_DAILY   = 30;
 
-const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
-const dest  = path.join(BACKUP_DIR, today);
-fs.mkdirSync(dest, { recursive: true });
+fs.mkdirSync(ROLLING_DIR, { recursive: true });
+fs.mkdirSync(DAILY_DIR,   { recursive: true });
 
-// Copy all data files
-const files = fs.readdirSync(DATA_DIR).filter(f => f.endsWith(".json"));
-if (files.length === 0) {
-  console.log("No data files found to back up.");
+function pad(n) { return String(n).padStart(2, "0"); }
+
+function nowStamp() {
+  const d = new Date();
+  return (
+    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
+    `-${pad(d.getHours())}${pad(d.getMinutes())}`
+  );
+}
+
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function prune(dir, pattern, keep) {
+  const entries = fs.readdirSync(dir)
+    .filter(f => pattern.test(f))
+    .sort(); // lexicographic = chronological for our naming scheme
+  while (entries.length > keep) {
+    const old = entries.shift();
+    fs.unlinkSync(path.join(dir, old));
+    console.log(`  pruned  ${old}`);
+  }
+}
+
+async function run() {
+  // ── Rolling backup ──────────────────────────────────────────────────────
+  const rollingFile = path.join(ROLLING_DIR, `backup-${nowStamp()}.db`);
+  await db.raw.backup(rollingFile);
+  console.log(`[backup] rolling → ${path.basename(rollingFile)}`);
+  prune(ROLLING_DIR, /^backup-\d{4}-\d{2}-\d{2}-\d{4}\.db$/, KEEP_ROLLING);
+
+  // ── Daily snapshot (only if one doesn't exist yet for today) ───────────
+  const dailyFile = path.join(DAILY_DIR, `daily-${todayStr()}.db`);
+  if (!fs.existsSync(dailyFile)) {
+    await db.raw.backup(dailyFile);
+    console.log(`[backup] daily   → ${path.basename(dailyFile)}`);
+    prune(DAILY_DIR, /^daily-\d{4}-\d{2}-\d{2}\.db$/, KEEP_DAILY);
+  }
+
+  db.raw.close();
   process.exit(0);
 }
 
-for (const f of files) {
-  fs.copyFileSync(path.join(DATA_DIR, f), path.join(dest, f));
-  console.log(`  Backed up ${f} → backups/${today}/${f}`);
-}
-
-// Prune old backups beyond KEEP
-const sets = fs.readdirSync(BACKUP_DIR)
-  .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d))
-  .sort();
-
-while (sets.length > KEEP) {
-  const old = sets.shift();
-  const oldPath = path.join(BACKUP_DIR, old);
-  fs.rmSync(oldPath, { recursive: true, force: true });
-  console.log(`  Pruned old backup: ${old}`);
-}
-
-console.log(`\nBackup complete: backups/${today}/ (${files.length} files)`);
-process.exit(0);
+run().catch(err => {
+  console.error("[backup] FAILED:", err.message);
+  process.exit(1);
+});

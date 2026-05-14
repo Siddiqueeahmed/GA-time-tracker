@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, storeTokens } from "./api";
+import { api, setToken } from "./api";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -33,7 +33,7 @@ function LogoBlock() {
 
 // ─── Sign-in screen ───────────────────────────────────────────────────────
 
-function LoginForm({ onLogin, onCreateAccount }) {
+function LoginForm({ onLogin, onCreateAccount, onForgotPassword }) {
   const [u,    setU]    = useState("");
   const [p,    setP]    = useState("");
   const [err,  setErr]  = useState("");
@@ -46,7 +46,6 @@ function LoginForm({ onLogin, onCreateAccount }) {
     setBusy(true);
     try {
       const data = await api.login(u.trim(), p);
-      storeTokens(data.token, data.refreshToken);
       localStorage.setItem("ga_user", JSON.stringify(data.user));
       onLogin(data.user);
     } catch (ex) {
@@ -91,6 +90,150 @@ function LoginForm({ onLogin, onCreateAccount }) {
         <div className="llink-row">
           <span>Don&apos;t have an account? </span>
           <button onClick={onCreateAccount}>Create Account</button>
+        </div>
+        <div className="llink-row" style={{marginTop:8}}>
+          <button onClick={onForgotPassword}>Forgot password?</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Forgot Password screens ──────────────────────────────────────────────
+
+function ForgotPassword({ onBack }) {
+  const [step,    setStep]    = useState(1); // 1 = enter email, 2 = enter code+pw
+  const [email,   setEmail]   = useState("");
+  const [code,    setCode]    = useState("");
+  const [pw,      setPw]      = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [devCode, setDevCode] = useState("");
+  const [err,     setErr]     = useState("");
+  const [info,    setInfo]    = useState("");
+  const [busy,    setBusy]    = useState(false);
+  const [done,    setDone]    = useState(false);
+
+  async function requestCode(e) {
+    e.preventDefault();
+    if (!email.trim()) { setErr("Email is required."); return; }
+    setErr(""); setBusy(true);
+    try {
+      const res = await fetch("/api/v1/auth/password/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim().toLowerCase() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Request failed");
+      if (data.devCode) setDevCode(data.devCode);
+      setInfo(`If that email is registered, a code was sent to ${email.trim()}.`);
+      setStep(2);
+    } catch (ex) {
+      setErr(ex.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verifyCode(e) {
+    e.preventDefault();
+    if (pw !== confirm) { setErr("Passwords do not match."); return; }
+    if (pw.length < 8)  { setErr("Password must be at least 8 characters."); return; }
+    setErr(""); setBusy(true);
+    try {
+      const res = await fetch("/api/v1/auth/password/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim().toLowerCase(), code: code.trim(), newPassword: pw }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Verification failed");
+      setDone(true);
+    } catch (ex) {
+      setErr(ex.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (done) {
+    return (
+      <div className="lw">
+        <div className="lbg"><div className="lbg-g"/><div className="lbg-glow"/></div>
+        <div className="lcard">
+          <LogoBlock/>
+          <div className="lform-h">Password Updated</div>
+          <div className="lform-d">Your password has been changed. Sign in with your new password.</div>
+          <button className="lbtn" onClick={onBack}>Back to Sign In →</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (step === 2) {
+    return (
+      <div className="lw">
+        <div className="lbg"><div className="lbg-g"/><div className="lbg-glow"/></div>
+        <div className="lcard">
+          <LogoBlock/>
+          <div className="lform-h">Reset Password</div>
+          {info && <div className="lform-d">{info}</div>}
+          {devCode && (
+            <div className="dev-code">
+              <span>Dev mode — Your code: <strong>{devCode}</strong></span>
+              <div className="dc-note">Set EMAIL_USER + EMAIL_PASS in backend/.env to send real emails.</div>
+            </div>
+          )}
+          {err && <div className="lerr">{err}</div>}
+          <form onSubmit={verifyCode}>
+            <div className="ff">
+              <label>Verification Code</label>
+              <input autoFocus placeholder="000000" value={code}
+                onChange={e => { setCode(e.target.value); setErr(""); }}
+                maxLength={6} style={{letterSpacing:"0.25em",fontSize:18,textAlign:"center"}}/>
+            </div>
+            <div className="ff">
+              <label>New Password</label>
+              <input type="password" placeholder="At least 8 characters" value={pw}
+                onChange={e => { setPw(e.target.value); setErr(""); }}/>
+            </div>
+            <div className="ff">
+              <label>Confirm New Password</label>
+              <input type="password" placeholder="Repeat your password" value={confirm}
+                onChange={e => { setConfirm(e.target.value); setErr(""); }}/>
+            </div>
+            <button type="submit" className="lbtn" disabled={busy}>
+              {busy ? "Resetting…" : "Reset Password →"}
+            </button>
+          </form>
+          <div className="llink-row">
+            <button onClick={() => { setStep(1); setErr(""); setCode(""); }}>← Back</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="lw">
+      <div className="lbg"><div className="lbg-g"/><div className="lbg-glow"/></div>
+      <div className="lcard">
+        <LogoBlock/>
+        <div className="lform-h">Forgot Password</div>
+        <div className="lform-d">Enter your Islander email address and we&apos;ll send a reset code.</div>
+        {err && <div className="lerr">{err}</div>}
+        <form onSubmit={requestCode}>
+          <div className="ff">
+            <label>Email</label>
+            <input autoFocus type="email" placeholder="you@islander.tamucc.edu" value={email}
+              onChange={e => { setEmail(e.target.value); setErr(""); }}/>
+          </div>
+          <button type="submit" className="lbtn" disabled={busy}>
+            {busy ? "Sending…" : "Send Reset Code →"}
+          </button>
+        </form>
+        <div className="llink-row">
+          <button onClick={onBack}>← Back to Sign In</button>
         </div>
       </div>
     </div>
@@ -177,7 +320,6 @@ function CreateAccount({ onSuccess, onBack }) {
     setLoading(true);
     try {
       const data = await api.registerVerify(sentEmail, codeInput.trim());
-      storeTokens(data.token, data.refreshToken);
       localStorage.setItem("ga_user", JSON.stringify(data.user));
       onSuccess(data.user);
     } catch (ex) {
@@ -307,7 +449,13 @@ function CreateAccount({ onSuccess, onBack }) {
 export default function LoginPage({ onLogin }) {
   const [view, setView] = useState("login");
 
-  return view === "create"
-    ? <CreateAccount onSuccess={onLogin} onBack={() => setView("login")}/>
-    : <LoginForm     onLogin={onLogin}   onCreateAccount={() => setView("create")}/>;
+  if (view === "create")   return <CreateAccount  onSuccess={onLogin} onBack={() => setView("login")}/>;
+  if (view === "forgot")   return <ForgotPassword onBack={() => setView("login")}/>;
+  return (
+    <LoginForm
+      onLogin={onLogin}
+      onCreateAccount={() => setView("create")}
+      onForgotPassword={() => setView("forgot")}
+    />
+  );
 }

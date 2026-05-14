@@ -1,0 +1,23 @@
+# ── Node.js portable binary (bundled for dev, never commit) ─────────────────
+node-v24.14.1-win-x64/
+
+# ── Sensitive / personal data ────────────────────────────────────────────────
+*.xlsx
+*.xls
+backend/data/
+backend/backups/
+backend/.env
+
+# ── Old / duplicate frontend directory ──────────────────────────────────────
+my-app-vite/
+
+# ── Claude settings ──────────────────────────────────────────────────────────
+.claude/
+
+# ── OS / editor ──────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+*.swp
+
+# ── Build outputs ────────────────────────────────────────────────────────────
+my-app/dist/

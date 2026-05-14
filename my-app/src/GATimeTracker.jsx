@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import LoginPage from "./LoginPage";
-import { api, clearTokens } from "./api";
+import { api, clearUser, tryRefresh } from "./api";
 
 const FISCAL_MONTHS = [
   { key:"sept",   label:"September", year:2025, targetHrs:80  },
@@ -574,9 +574,25 @@ function MainApp({user,onLogout}){
 }
 
 function GATimeTracker() {
-  const [user,setUser]=useState(()=>{try{const s=localStorage.getItem("ga_user");return s?JSON.parse(s):null;}catch{return null;}});
-  function login(u){setUser(u);}
-  function logout(){api.logout();setUser(null);clearTokens();localStorage.removeItem("ga_user");}
+  const [user,    setUser]    = useState(null);
+  const [booting, setBooting] = useState(true);
+
+  useEffect(() => {
+    // On page refresh: if ga_user exists in localStorage, try to recover access
+    // token via the rt httpOnly cookie before rendering anything.
+    const saved = localStorage.getItem("ga_user");
+    if (!saved) { setBooting(false); return; }
+    tryRefresh().then(ok => {
+      if (ok) setUser(JSON.parse(saved));
+      else    clearUser();
+      setBooting(false);
+    });
+  }, []);
+
+  function login(u)  { localStorage.setItem("ga_user", JSON.stringify(u)); setUser(u); }
+  function logout()  { api.logout(); setUser(null); }
+
+  if (booting) return null;
 
   return (
     <>

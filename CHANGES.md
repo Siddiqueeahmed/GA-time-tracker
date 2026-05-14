@@ -242,6 +242,160 @@ production build output. Documented here; to remediate, migrate from CRA to Vite
 
 ---
 
+## FINAL TIGHTENING PASS (2026-05-07)
+
+Ten items applied as a single hardening commit.
+
+### 1. Refresh token reuse detection
+- `routes/auth.js`: `/refresh` scans ALL non-expired sessions for the incoming token.
+- If a bcrypt match is found on a **revoked** session → token reuse attack detected →
+  `"refresh_reuse_detected"` warning logged, all sessions for that user revoked, 401 returned.
+- `sessions` table gained `replaced_by_jti TEXT` column (added idempotently via `ALTER TABLE … ADD COLUMN`).
+- On normal rotation: old session gets `revoked_at = now`, `replaced_by_jti = newJti`.
+
+### 2. Refresh token transport — httpOnly cookie + CSRF double-submit
+- `rt` cookie: `httpOnly=true, secure=(production), sameSite=Strict, path=/api/v1/auth/`.
+- `ga_csrf` cookie: `httpOnly=false, sameSite=Strict, path=/` (JS-readable for double-submit).
+- CSRF middleware (`csrfCheck`): compares `req.cookies.ga_csrf` vs `X-CSRF-Token` header.
+  Applied to `/refresh` and `/logout`.
+- Frontend `api.js`: access token in module-level `_token` variable (never persisted).
+  `tryRefresh()` reads `ga_csrf` cookie and sends `X-CSRF-Token` header with no body.
+  All `fetch()` calls pass `credentials: "include"` to forward cookies through Vite proxy.
+- `LoginPage.jsx`: calls `setToken()` (not `storeTokens`) after login/verify.
+- `GATimeTracker.jsx`: on page refresh, calls `tryRefresh()` silently before rendering
+  `MainApp`. If rt cookie is expired, clears `ga_user` and shows login.
+- `vite.config.js`: proxy updated with `changeOrigin: true` + `cookieDomainRewrite`
+  so `Set-Cookie` headers from the backend are accepted by the browser on port 5173.
+
+### 3. SQLite pragmas
+- `db.js`: added `synchronous = NORMAL` and `busy_timeout = 5000` (was WAL + foreign_keys only).
+- `synchronous=NORMAL` gives full durability on OS flush (safe for WAL) with ~3× write throughput.
+- `busy_timeout=5000` prevents `SQLITE_BUSY` from crashing the process during brief lock contention.
+
+### 4. Migration atomicity
+- `scripts/migrate-from-json.js` rewritten for better-sqlite3.
+- All inserts wrapped in `db.transaction()`.
+- Source files renamed to `*.json.bak` **only after** the transaction commits.
+- On failure: partial `app.db` is deleted (`fs.unlinkSync`), exits 1.
+
+### 5. Session cleanup script
+- `scripts/cleanup-sessions.js`: deletes expired sessions (`expires_at < now`) and
+  old-revoked sessions (`revoked_at < now − 7 days`) in one SQL DELETE.
+- Added `"cleanup": "node scripts/cleanup-sessions.js"` to `backend/package.json`.
+- Intended for daily cron: `0 3 * * * cd /path/to/backend && node scripts/cleanup-sessions.js`.
+
+### 6. Audit log index + hard-cap 200
+- `db.js`: `CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs(timestamp DESC)`.
+- `routes/admin.js`: uses `db.raw.prepare("SELECT * FROM audit_logs ORDER BY timestamp DESC")`
+  to leverage the index. Hard-cap changed from 500 → 200 per request.
+
+### 7. CSV export streaming + rate limit
+- `routes/entries.js`: export uses `res.write()` in 500-row chunks instead of `res.send()`.
+  Prevents buffering large exports in memory.
+- `server.js`: `exportLimiter` (10 requests/hour/IP) applied to `GET /api/v1/entries/export`.
+
+### 8. Seed safety
+- `scripts/seed-admin.js`: `validate()` rejects blank, common placeholder values
+  (`password`, `secret`, `change_me`, etc.) and any value that matches `.env.example` defaults.
+- Passwords must be ≥ 12 characters; exits 1 with a descriptive message if violated.
+
+### 9. Nodemailer smoke test
+- `scripts/smtp-smoke-test.js`: calls `transporter.verify()` then sends a self-addressed email.
+  Exits 0 on success, 1 on any failure.
+- Added `"smtp-test": "node scripts/smtp-smoke-test.js"` to `backend/package.json`.
+- Run after any SMTP config change: `npm run smtp-test`.
+
+### 10. DST integration tests (supertest)
+- `backend/tests/entries.dst.test.js`: 4 HTTP round-trip tests using supertest.
+  - Spring-forward 2026-03-08: 08:00–17:00 = 9h
+  - Spring-forward 2026-03-08: same with 1h lunch = 8h
+  - Fall-back 2026-11-01: 08:00–17:00 = 9h
+  - Fall-back 2026-11-01: 01:00–03:00 (spanning repeated hour) = 2h
+- DB isolated to a per-run temp file via `process.env.DB_FILE` set before module load.
+- `cookie-parser` moved from devDependencies → dependencies (required at runtime by `server.js`).
+
+---
+
+## EXCEL AUTO-SYNC (2026-05-07)
+
+Automatic two-way sync between the app and `GA_TimeTracker.xlsx` for the
+`siddique.ahmed` account.
+
+### What was added
+
+**`backend/lib/excelSync.js`** — core sync module.
+- Installed `exceljs` (v4) as a runtime dependency.
+- Loads all non-deleted entries for `siddique.ahmed` from SQLite.
+- Iterates every monthly sheet (`📅 SEPT` → `📅 AUGUST`); any row whose column B
+  is an Excel date value gets its TIME IN (C), LUNCH OUT (D), LUNCH IN (E),
+  TIME OUT (F) cells updated from the DB.
+- Standardises the HRS formula in column G to `((F{n}-C{n})-(E{n}-D{n}))*24`
+  (works whether or not a lunch break is present; empty cells evaluate as 0).
+  The cached `result` is also written so the value is correct before Excel
+  recalculates on open.
+- Applies `hh:mm` number format to any time cell that was previously empty.
+- Updates the **WORKED HRS** column (E) in the `📊 DASHBOARD` sheet with actual
+  summed hours per month. DELTA and RUNNING TALLY formulas recalculate
+  automatically when the file is opened in Excel.
+- Uses a 200 ms debounce (`scheduleSyncDebounced`) so rapid sequential saves
+  only write the file once.
+- Skips silently when `NODE_ENV === "test"` or the xlsx file does not exist.
+- Errors are caught and logged via pino; they never affect the API response.
+- `EXCEL_PATH` env var overrides the default path (project root).
+
+**`backend/routes/entries.js`** — trigger points.
+- Calls `scheduleSyncDebounced()` after POST, PUT, and DELETE when
+  `req.username === "siddique.ahmed"`.
+
+**`backend/scripts/sync-excel.js`** — one-shot manual sync.
+- Run `npm run sync-excel` from the backend directory to repopulate the Excel
+  file from the current DB state without needing a save action in the app.
+- Useful after bulk imports or when the file has drifted out of sync.
+
+**`backend/package.json`**
+- Added `"sync-excel": "node scripts/sync-excel.js"` script.
+- `exceljs` added to `dependencies`.
+
+### Sync coverage (initial run)
+
+| Sheet | Rows updated |
+|-------|-------------|
+| 📅 SEPT  | 11 |
+| 📅 OCT   | 16 |
+| 📅 NOV   | 11 |
+| 📅 DEC   | 15 |
+| 📅 JAN   | 15 |
+| 📅 FEB   | 17 |
+| 📅 MARCH | 13 |
+| 📅 APRIL | 19 |
+| 📅 MAY   |  3 |
+
+### DASHBOARD after initial sync
+
+| Month    | Worked hrs |
+|----------|-----------|
+| Sep 2025 | 88.5  |
+| Oct 2025 | 96.3  |
+| Nov 2025 | 77.5  |
+| Dec 2025 | 104.0 |
+| Jan 2026 | 99.0  |
+| Feb 2026 | 82.5  |
+| Mar 2026 | 79.2  |
+| Apr 2026 | 85.8  |
+| May 2026 | 16.0  |
+
+### Limitations / known boundaries
+- Only rows whose column B already contains a date value are updated. If a new
+  entry date has no pre-existing row in the sheet, it is skipped (the sheet
+  structure with its week-group labels and SUBTOTAL formulas is not modified).
+- Deleting an entry in the app soft-deletes it in SQLite and removes its times
+  from Excel on the next sync (cells become null; HRS formula evaluates to 0).
+- The sync targets only `siddique.ahmed`. Other users are unaffected.
+- If the Excel file is open and locked by Excel when a sync fires, exceljs
+  throws; the error is logged and the sync retries on the next save action.
+
+---
+
 ## DEFERRED — ARCHITECTURE
 
 The following items are genuine expert work that remains:
@@ -286,3 +440,108 @@ After Phase 3:
 - [ ] Frontend "Export CSV" button in Log tab → triggers download
 - [ ] PUT /entries with timeOut <= timeIn → 400 error
 - [ ] PUT /entries with span > 16 hours → 400 error
+
+---
+
+## PRE-DEPLOY HARDENING (2026-05-07)
+
+App is now deployable to a production VPS. Ten items addressed.
+
+### 1. Backup rewrite — better-sqlite3 online backup API
+
+- `backend/scripts/backup.js` rewritten to use `db.raw.backup(destPath)` (zero-downtime, no read lock).
+- **Rolling**: `backups/rolling/backup-YYYY-MM-DD-HHmm.db` every 15 min, keeps 96 (24 h window).
+- **Daily**: `backups/daily/backup-YYYY-MM-DD.db`, keeps 30 days.
+- `prune(dir, pattern, keep)` deletes oldest files beyond limit using sorted lexicographic order.
+- `backend/scripts/restore.js` — interactive restore from any backup file.
+  Renames current `app.db` → `app.db.pre-restore` before replacement. `--yes` skips prompt.
+- `backend/scripts/verify-backup.js` — checks most-recent rolling backup is < 20 min old,
+  opens it read-only, asserts `users` and `entries` row counts > 0. Exits 1 on any failure.
+- Added `"restore"` and `"verify-backup"` npm scripts to `backend/package.json`.
+
+### 2. Deployment docs — ecosystem.config.js + DEPLOY.md
+
+- `backend/ecosystem.config.js`: pm2 config — `instances:1`, `exec_mode:"fork"` (SQLite is single-writer),
+  logs to `/var/log/ga-timesheet/`, auto-restart capped at 10/hr.
+- `DEPLOY.md` (project root): step-by-step guide covering Node install, app user, backend deploy,
+  frontend build, nginx config (TLS termination + /api proxy + SPA fallback), certbot, cron jobs,
+  logrotate, zero-downtime update procedure, and cookie same-origin notes.
+
+### 3. Excel sync — removed (Option A)
+
+- `backend/lib/excelSync.js` deleted.
+- `backend/scripts/sync-excel.js` deleted.
+- All call sites in `backend/routes/entries.js` removed.
+- `exceljs` removed from `package.json` and `node_modules`.
+- **Rationale**: The CSV export already provides a data export path. ExcelSync was architecturally
+  fragile (file-locking races, sheet-structure assumptions). CHANGES.md retains the initial
+  sync section for historical reference.
+
+### 4. Password reset — backend routes + frontend UI
+
+- `backend/db.js`: idempotent `ALTER TABLE verify_codes ADD COLUMN action TEXT DEFAULT 'register'`.
+  Existing rows default to `'register'`; new reset codes use `'reset'`.
+- `backend/routes/auth.js`:
+  - `POST /api/v1/auth/password/request` — looks up user by email, generates bcrypt-hashed
+    6-digit code, stores it with `action:'reset'`, emails it. Always returns `{ sent: true }`
+    (no email-existence leak). Dev mode returns `devCode` when email not configured.
+  - `POST /api/v1/auth/password/verify` — validates code (5-attempt limit, 15-min expiry),
+    bcrypts new password, atomically marks code used + updates `password_hash` + revokes all sessions.
+  - Rate limits on both new routes via existing `registerLimiter` (3/hr/IP).
+- `my-app/src/LoginPage.jsx`: "Forgot password?" link shows `ForgotPassword` component.
+  Step 1: enter email. Step 2: enter code + new password. Success screen links back to sign-in.
+
+### 5. Sentry — minimal viable error monitoring
+
+- Installed `@sentry/node` (backend), `@sentry/react` (frontend).
+- `backend/server.js`: `Sentry.init()` at top using `SENTRY_DSN` env var; no-op when unset.
+  `Sentry.setupExpressErrorHandler(app)` placed before the global error handler.
+- `my-app/src/main.jsx`: `Sentry.init()` using `VITE_SENTRY_DSN` env var; no-op when unset.
+- `my-app/src/ErrorBoundary.jsx`: React class component; `componentDidCatch` calls
+  `Sentry.captureException`. Renders "Something went wrong" + Reload button on error.
+- `main.jsx`: `<ErrorBoundary>` wraps `<QueryClientProvider><GATimeTracker /></QueryClientProvider>`.
+- **Setup**: Create a free project at sentry.io → copy DSN → add to `.env` as `SENTRY_DSN`
+  and to Vite's `.env.production` as `VITE_SENTRY_DSN`.
+
+### 6. /healthz endpoint + startup SMTP check
+
+- `backend/server.js`:
+  - `GET /healthz` checks: `db` (SELECT 1), `backupRecent` (newest rolling backup mtime < 1 h),
+    `diskOk` (`fs.promises.statfs` free > 1 GB; non-fatal on unsupported platforms), `smtp` (flag).
+  - Returns 200 `{ healthy: true }` when db + backup + disk all pass; 503 otherwise.
+    SMTP failure only recorded in checks, not counted in `healthy`.
+  - Startup SMTP probe fires async inside `app.listen` callback: `transporter.verify()` sets
+    `smtpHealthy = true/false`. Warning only — never fatal, never delays startup.
+
+### 7. Production cookie config — documented
+
+- Same-origin deployment (nginx proxies `/api/` to port 5001): `SameSite=Strict` cookies work
+  with no extra config. No `Domain` attribute needed.
+- Subdomain split case documented in `DEPLOY.md` section 9.
+
+### 8. ErrorBoundary
+
+- `my-app/src/ErrorBoundary.jsx` (see Item 5 above).
+- Wraps entire app in `main.jsx` so any unhandled render error shows the recovery screen
+  instead of a blank page.
+
+### 9. OPERATIONS.md runbook
+
+- `OPERATIONS.md` (project root): covers health checks, log reading (pino JSON + jq),
+  restore procedure, adding users, rotating JWT_SECRET, session expiry and manual revocation,
+  SMTP troubleshooting, disk-full handling, common error table, pm2 cheat sheet.
+
+### 10. CHANGES.md updated
+
+- This section.
+
+---
+
+### Deferred (still pending, but app is deployable as-is)
+
+- TypeScript migration
+- PostgreSQL / Prisma
+- Microsoft Entra ID SSO
+- GitHub Actions CI
+- Docker / docker-compose
+- OpenTelemetry tracing (Sentry DSN gives error reporting; distributed traces deferred)
