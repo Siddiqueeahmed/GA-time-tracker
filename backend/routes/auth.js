@@ -167,7 +167,8 @@ router.post("/login", validateBody(loginSchema), async (req, res) => {
 
   res.json({
     token: accessToken,
-    user:  { username: user.username, name: user.name, role: user.role, initials: user.initials },
+    user:  { username: user.username, name: user.name, role: user.role, initials: user.initials,
+             canManualEntry: user.can_manual_entry === 1 },
   });
 });
 
@@ -281,7 +282,8 @@ router.post("/register/verify", validateBody(registerVerifySchema), async (req, 
 
   res.json({
     token: accessToken,
-    user:  { username: record.username, name: record.name, role: "Graduate Assistant", initials },
+    user:  { username: record.username, name: record.name, role: "Graduate Assistant", initials,
+             canManualEntry: false },
   });
 });
 
@@ -333,7 +335,11 @@ router.post("/refresh", csrfCheck, async (req, res) => {
   setRefreshCookie(res, newRt, maxAge);
   setCsrfCookie(res, csrfToken, maxAge);
 
-  res.json({ token: accessToken });
+  res.json({
+    token: accessToken,
+    user:  { username: user.username, name: user.name, role: user.role, initials: user.initials,
+             canManualEntry: user.can_manual_entry === 1 },
+  });
 });
 
 // ─── POST /logout ─────────────────────────────────────────────────────────

@@ -92,6 +92,7 @@ sqlite.exec(`
 // Add columns that may be absent on databases created before this schema version
 try { sqlite.exec("ALTER TABLE sessions ADD COLUMN replaced_by_jti TEXT"); }    catch { /* already exists */ }
 try { sqlite.exec("ALTER TABLE verify_codes ADD COLUMN action TEXT DEFAULT 'register'"); } catch { /* already exists */ }
+try { sqlite.exec("ALTER TABLE users ADD COLUMN can_manual_entry INTEGER DEFAULT 0"); }   catch { /* already exists */ }
 
 // ── Generic store factory ─────────────────────────────────────────────────
 

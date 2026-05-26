@@ -220,6 +220,7 @@ function MainApp({user,onLogout}){
   const [session,setSession]=useState(()=>{try{const s=localStorage.getItem(`ga_sess_${user.username}`);return s?JSON.parse(s):null;}catch{return null;}});
   const [tab,setTab]=useState("clock-in");
   const [filterMonth,setFilterMonth]=useState("all");
+  const [dashMonth,setDashMonth]=useState(null);
   const [editId,setEditId]=useState(null);
   const [form,setForm]=useState({date:todayStr(),timeIn:"",lunchOut:"",lunchIn:"",timeOut:""});
   const [clock,setClock]=useState("");
@@ -392,8 +393,8 @@ function MainApp({user,onLogout}){
         </div>
 
         <div className="tabs">
-          {[["clock-in","Clock In"],["log","Log"],["weekly","Weekly"],["manual","Manual Entry"],["dashboard","Dashboard"]].map(([k,l])=>(
-            <button key={k} className={`tab${tab===k?" active":""}`} onClick={()=>setTab(k)}>{l}</button>
+          {[["clock-in","Clock In"],["log","Log"],["weekly","Weekly"],...(user.canManualEntry?[["manual","Manual Entry"]]:[]),["dashboard","Dashboard"]].map(([k,l])=>(
+            <button key={k} className={`tab${tab===k?" active":""}`} onClick={()=>{setTab(k);if(k!=="dashboard")setDashMonth(null);}}>{l}</button>
           ))}
         </div>
 
@@ -542,31 +543,107 @@ function MainApp({user,onLogout}){
           </div>
         )}
 
-        {tab==="dashboard"&&(
-          <div>
-            <div className="sl-lbl" style={{marginBottom:16}}>Monthly performance · FY 2025–26</div>
-            <div className="mgrid2">
-              {mTally.map(m=>{
-                const pct=Math.min((m.worked/m.targetHrs)*100,100),isOver=m.worked>=m.targetHrs,isCur=curMeta?.key===m.key;
-                return(
-                  <div key={m.key} className={`mcard${isCur?" cur":""}`} onClick={()=>{setFilterMonth(m.key);setTab("log");}}>
-                    <div className="mcn">{m.label} {m.year}{isCur&&<span className="pbadge">now</span>}</div>
-                    <div className="mch" style={{color:m.worked===0?"var(--t3)":isOver?"var(--acc2)":"var(--t1)"}}>{fmt(m.worked)}</div>
-                    <div className="mcs">of {m.targetHrs}h · delta <span style={{color:m.delta>=0?"var(--acc2)":"var(--red)"}}>{m.delta>=0?"+":""}{m.delta.toFixed(1)}h</span></div>
-                    <div className="mcb"><div className="pbar"><div className={`pfill${isOver?" ov":m.worked<m.targetHrs*.8&&m.worked>0?" un":""}`} style={{width:`${pct}%`}}/></div></div>
-                    <div className="mcs" style={{marginTop:6}}>Running: <span style={{color:m.rt>=0?"var(--acc2)":"var(--red)"}}>{m.rt>=0?"+":""}{m.rt.toFixed(1)}h</span></div>
+        {tab==="dashboard"&&(()=>{
+          // ── order: current month first, then past (newest→oldest), then future ──
+          const curIdx=curMeta?mTally.findIndex(m=>m.key===curMeta.key):-1;
+          const displayOrder=curIdx>=0
+            ?[mTally[curIdx],...mTally.slice(0,curIdx).reverse(),...mTally.slice(curIdx+1)]
+            :mTally;
+
+          // ── month detail view ─────────────────────────────────────────────────
+          if(dashMonth){
+            const selMeta=mTally.find(m=>m.key===dashMonth);
+            const selEnts=entries.filter(e=>getMonthKey(e.date)===dashMonth);
+            const selWeeks=weekGroups(selEnts);
+            const fd=x=>x.toLocaleDateString("en-US",{month:"short",day:"numeric"});
+            return(
+              <div>
+                {/* header */}
+                <div style={{display:"flex",alignItems:"center",gap:14,marginBottom:24,flexWrap:"wrap"}}>
+                  <button className="btn-sm" onClick={()=>setDashMonth(null)}>← Back</button>
+                  <span style={{fontFamily:"var(--font-h)",fontSize:18,fontWeight:700,letterSpacing:"-.3px"}}>
+                    {selMeta?.label} {selMeta?.year}
+                  </span>
+                  <span style={{fontSize:11,color:"var(--t2)"}}>
+                    {fmt(selMeta?.worked||0)} worked &nbsp;·&nbsp; target {selMeta?.targetHrs}h &nbsp;·&nbsp;
+                    <span style={{color:(selMeta?.delta||0)>=0?"var(--acc2)":"var(--red)"}}>
+                      {(selMeta?.delta||0)>=0?"+":""}{(selMeta?.delta||0).toFixed(1)}h
+                    </span>
+                  </span>
+                </div>
+
+                {selWeeks.length===0
+                  ?<div className="emp">No entries for this month.</div>
+                  :<div className="wblocks">
+                    {selWeeks.map(([wk,ents],idx)=>{
+                      const wh=ents.reduce((s,e)=>s+calcHours(e),0);
+                      const pct=Math.min((wh/20)*100,100),over=wh>20;
+                      const wkStart=new Date(wk+"T00:00:00");
+                      const wkEnd=new Date(wkStart);wkEnd.setDate(wkStart.getDate()+6);
+                      return(
+                        <div key={wk} className="wblock">
+                          <div className="whdr">
+                            <div>
+                              <div style={{fontFamily:"var(--font-h)",fontSize:14,fontWeight:700,letterSpacing:".05em",textTransform:"uppercase"}}>
+                                Week {idx+1}
+                              </div>
+                              <div style={{fontSize:10,color:"var(--t3)",marginTop:3,letterSpacing:".02em"}}>
+                                {fd(wkStart)} &ndash; {fd(wkEnd)}
+                              </div>
+                            </div>
+                            <div className="wstats">
+                              <div className="wstat"><span className="wsl">worked</span><span style={{color:over?"var(--acc2)":"var(--acc)"}}>{fmt(wh)}</span></div>
+                              <div className="wstat"><span className="wsl">target</span><span>20h</span></div>
+                              <div className="wstat"><span className="wsl">delta</span><span style={{color:wh>=20?"var(--acc2)":"var(--red)"}}>{wh>=20?"+":""}{fmt(Math.abs(wh-20))}</span></div>
+                            </div>
+                          </div>
+                          <div className="pbar"><div className={`pfill${over?" ov":wh<16&&wh>0?" un":""}`} style={{width:`${pct}%`}}/></div>
+                          <table className="etable" style={{margin:"4px 0"}}>
+                            <thead><tr><th>Date</th><th>In</th><th>Lunch Out</th><th>Lunch In</th><th>Out</th><th>Breaks</th><th>Hours</th></tr></thead>
+                            <tbody>
+                              {[...ents].sort((a,b)=>a.date.localeCompare(b.date)).map(e=>{
+                                const brk=totalBreakMins(e);
+                                return(<tr key={e.id}><td>{e.date}</td><td>{e.timeIn||"—"}</td><td>{e.lunchOut||"—"}</td><td>{e.lunchIn||"—"}</td><td>{e.timeOut||"—"}</td><td>{brk>0?<span className="badge bo">{fmtMins(brk)}</span>:<span style={{color:"var(--t3)"}}>—</span>}</td><td><span className={`badge ${calcHours(e)>=8?"bg":"by"}`}>{fmt(calcHours(e))}</span></td></tr>);
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      );
+                    })}
                   </div>
-                );
-              })}
+                }
+              </div>
+            );
+          }
+
+          // ── month grid view ───────────────────────────────────────────────────
+          return(
+            <div>
+              <div className="sl-lbl" style={{marginBottom:16}}>Monthly performance · FY 2025–26</div>
+              <div className="mgrid2">
+                {displayOrder.map(m=>{
+                  const pct=Math.min((m.worked/m.targetHrs)*100,100),isOver=m.worked>=m.targetHrs,isCur=curMeta?.key===m.key;
+                  return(
+                    <div key={m.key} className={`mcard${isCur?" cur":""}`} onClick={()=>setDashMonth(m.key)}
+                      style={{cursor:"pointer"}}>
+                      <div className="mcn">{m.label} {m.year}{isCur&&<span className="pbadge">now</span>}</div>
+                      <div className="mch" style={{color:m.worked===0?"var(--t3)":isOver?"var(--acc2)":"var(--t1)"}}>{fmt(m.worked)}</div>
+                      <div className="mcs">of {m.targetHrs}h · delta <span style={{color:m.delta>=0?"var(--acc2)":"var(--red)"}}>{m.delta>=0?"+":""}{m.delta.toFixed(1)}h</span></div>
+                      <div className="mcb"><div className="pbar"><div className={`pfill${isOver?" ov":m.worked<m.targetHrs*.8&&m.worked>0?" un":""}`} style={{width:`${pct}%`}}/></div></div>
+                      <div className="mcs" style={{marginTop:6}}>Running: <span style={{color:m.rt>=0?"var(--acc2)":"var(--red)"}}>{m.rt>=0?"+":""}{m.rt.toFixed(1)}h</span></div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="div"/>
+              <div className="s3">
+                <div className="sc"><div className="sl">Months w/ Data</div><div className="sv">{mTally.filter(m=>m.worked>0).length} / 12</div></div>
+                <div className="sc sc-acc"><div className="sl">Best Month</div><div className="sv" style={{fontSize:16}}>{mTally.reduce((b,m)=>m.worked>b.worked?m:b,mTally[0]).label}</div><div className="ss">{fmt(mTally.reduce((b,m)=>m.worked>b.worked?m:b,mTally[0]).worked)}</div></div>
+                <div className="sc"><div className="sl">Avg / Session</div><div className="sv">{entries.length>0?fmt(totalWorked/entries.length):"—"}</div><div className="ss">{entries.length} sessions</div></div>
+              </div>
             </div>
-            <div className="div"/>
-            <div className="s3">
-              <div className="sc"><div className="sl">Months w/ Data</div><div className="sv">{mTally.filter(m=>m.worked>0).length} / 12</div></div>
-              <div className="sc sc-acc"><div className="sl">Best Month</div><div className="sv" style={{fontSize:16}}>{mTally.reduce((b,m)=>m.worked>b.worked?m:b,mTally[0]).label}</div><div className="ss">{fmt(mTally.reduce((b,m)=>m.worked>b.worked?m:b,mTally[0]).worked)}</div></div>
-              <div className="sc"><div className="sl">Avg / Session</div><div className="sv">{entries.length>0?fmt(totalWorked/entries.length):"—"}</div><div className="ss">{entries.length} sessions</div></div>
-            </div>
-          </div>
-        )}
+          );
+        })()}
       </div>
       {toast&&<div className="toast">{toast}</div>}
     </div>
@@ -581,10 +658,16 @@ function GATimeTracker() {
     // On page refresh: if ga_user exists in localStorage, try to recover access
     // token via the rt httpOnly cookie before rendering anything.
     const saved = localStorage.getItem("ga_user");
-    if (!saved) { setBooting(false); return; }
-    tryRefresh().then(ok => {
-      if (ok) setUser(JSON.parse(saved));
-      else    clearUser();
+    // Always resolve through a promise so setState is never called synchronously
+    Promise.resolve(saved ? tryRefresh() : false).then(result => {
+      if (result && saved) {
+        const base    = JSON.parse(saved);
+        const updated = typeof result === "object" ? { ...base, ...result } : base;
+        localStorage.setItem("ga_user", JSON.stringify(updated));
+        setUser(updated);
+      } else {
+        clearUser();
+      }
       setBooting(false);
     });
   }, []);

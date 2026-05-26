@@ -37,7 +37,7 @@ export async function tryRefresh() {
       .then(data => {
         if (data?.token) {
           setToken(data.token);
-          return true;
+          return data.user || true; // return updated user profile if available
         }
         clearUser();
         return false;
